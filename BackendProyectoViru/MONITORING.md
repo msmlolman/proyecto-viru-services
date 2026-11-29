@@ -34,7 +34,7 @@ curl -X POST http://localhost:8080/api/admin/mensajes \
 
 ## Assumptions to verify
 
-1. `Sector`: table `region` (`id`, `nombre`) and column `junta_regante.region_id`.
+1. The operational region uses `region` (`id`, `nombre`) and `junta_regante.region_id`.
 2. `dispositivo.tipo` holds `CAUDALIMETRO_RIO`, `CAUDALIMETRO_CANAL` or `ESTACION_METEO`.
 3. `transaccion.recibido_nube_en` and `guardado_bd_en` are nullable (the SQL script makes them so).
 4. The device payload (`IngestRequestDTO`) is a guess; adjust it to what the devices really send.
@@ -98,17 +98,131 @@ El envío usa `JavaMailSender` y `SimpleMailMessage`, siguiendo el servicio de c
 
 La migración 004 amplía el esquema app_pc4 después de la 003. Los sectores de riego guardan una estación meteorológica y un sensor en cabecera. El cálculo usa los parámetros mensuales del sector. Los resultados y sus entradas meteorológicas quedan guardados por sector, fecha y origen.
 
-### Instalación en el laboratorio de Virú
+### 1. Actualizar PostgreSQL en VirtualBox
 
-Desde la máquina de PostgreSQL, con un respaldo de riego_viru_pc4 y la migración 003 aplicada:
+Abre la VM **Viru-PC3-Dato** y entra desde Git Bash con `ssh -p 2222 keni@127.0.0.1`. En esa sesión, clona el backend y comprueba la migración anterior.
 
 ```bash
-sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d riego_viru_pc4 < sql/004_demanda_hidrica.sql
-sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d riego_viru_pc4 < sql/demo_demanda_tb2.sql
+git clone -b tb2/cierre-demanda --single-branch https://github.com/msmlolman/proyecto-viru-services.git "$HOME/viru-cierre-backend"
+cd "$HOME/viru-cierre-backend/BackendProyectoViru"
+sudo -u postgres psql -X -At -d riego_viru_pc4 -c "SELECT to_regclass('app_pc4.regla_caudal') IS NOT NULL, EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='app_pc4' AND table_name='regla_caudal' AND column_name='en_alerta_baja');"
+```
+
+La salida `t|t` confirma que ya se aplicó la 003. Toma el respaldo lógico antes de aplicar migraciones. El último comando debe mostrar el archivo guardado.
+
+```bash
+viru_respaldo="$HOME/riego_viru_pc4-antes-tb2-$(date -u +%Y%m%dT%H%M%SZ).dump"
+(umask 077; sudo -u postgres pg_dump -Fc riego_viru_pc4 > "$viru_respaldo") &&
+test -s "$viru_respaldo" && ls -lh "$viru_respaldo"
+```
+
+Si la comprobación anterior dio `f|f`, aplica 002 y 003 con este bloque. Si dio `t|f`, ejecuta solo la segunda línea. Si dio `t|t`, pasa a la 004.
+
+```bash
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d riego_viru_pc4 < sql/002_predios_y_alertas.sql &&
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d riego_viru_pc4 < sql/003_mapa_y_alertas.sql
+```
+
+Con el respaldo y la 003 comprobados, aplica la migración nueva y carga la demostración. La serie agrega historial sintético al catálogo de laboratorio.
+
+```bash
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d riego_viru_pc4 < sql/004_demanda_hidrica.sql &&
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d riego_viru_pc4 < sql/demo_demanda_tb2.sql &&
 sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d riego_viru_pc4 < sql/demo_series_tb2.sql
 ```
 
-Compila el JAR con mvn clean package, reinicia viru-pc4 y publica la rama equivalente de Angular. El servicio recibe las credenciales desde su configuración de entorno.
+Si Azure perdió el acceso a PostgreSQL, abre el túnel inverso desde la VM local. Deja esta sesión abierta durante el despliegue y la demostración.
+
+```bash
+ssh -NT -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -i ~/.ssh/viru_pc4_azure -R 127.0.0.1:15432:127.0.0.1:5432 azureuser@viru-pc4.brazilsouth.cloudapp.azure.com
+```
+
+### 2. Actualizar Spring Boot en Azure
+
+En otro Git Bash de Windows, abre la sesión de Azure.
+
+```bash
+ssh -i "$HOME/Downloads/viru-pc4-ssh.pem" azureuser@viru-pc4.brazilsouth.cloudapp.azure.com
+```
+
+En Azure, confirma primero que PostgreSQL acepta conexiones por `15432`. Luego compila y reemplaza el JAR del servicio. El servicio lee las credenciales desde su archivo de entorno.
+
+```bash
+(
+  set -e
+  pg_isready -h 127.0.0.1 -p 15432 -d riego_viru_pc4 -U viru_pc4_app
+  git clone -b tb2/cierre-demanda --single-branch https://github.com/msmlolman/proyecto-viru-services.git "$HOME/viru-cierre-backend"
+  cd "$HOME/viru-cierre-backend/BackendProyectoViru"
+  mvn clean package
+  sudo cp -p /opt/viru/backend.jar "/opt/viru/backend-antes-tb2-$(date -u +%Y%m%dT%H%M%SZ).jar"
+  sudo install -m 644 target/BackendProyectoViru-1.0-SNAPSHOT.jar /opt/viru/backend.jar.nuevo
+  sudo mv /opt/viru/backend.jar.nuevo /opt/viru/backend.jar
+  sudo systemctl restart viru-pc4
+)
+```
+
+Espera el arranque y consulta la API interna. Ante un fallo, revisa `sudo journalctl -u viru-pc4 -n 45 --no-pager`.
+
+```bash
+curl -fsS --retry 12 --retry-delay 3 --retry-connrefused http://127.0.0.1:8080/api/catalogo/riego
+```
+
+### 3. Publicar Angular con Caddy
+
+En Git Bash de **Windows**, compila Angular y sube el resultado.
+
+```bash
+(
+  set -e
+  git clone -b tb2/cierre-demanda --single-branch https://github.com/skyluw/proyecto-viru-frontend.git "$HOME/viru-cierre-frontend"
+  cd "$HOME/viru-cierre-frontend"
+  npm ci
+  npm run build
+  test -s dist/viru-frontend/browser/index.html
+  tar -czf "$HOME/viru-cierre-web.tar.gz" -C dist/viru-frontend/browser .
+  scp -i "$HOME/Downloads/viru-pc4-ssh.pem" "$HOME/viru-cierre-web.tar.gz" azureuser@viru-pc4.brazilsouth.cloudapp.azure.com:
+)
+```
+
+De vuelta en la sesión de Azure, publica el HTML y los recursos estáticos.
+
+```bash
+(
+  set -e
+  viru_web=$(mktemp -d)
+  tar -xzf "$HOME/viru-cierre-web.tar.gz" -C "$viru_web"
+  test -s "$viru_web/index.html"
+  sudo install -d -m 755 /var/www/viru-tb2
+  find "$viru_web" -mindepth 1 -maxdepth 1 ! -name index.html -exec sudo cp -R -t /var/www/viru-tb2 -- {} +
+  sudo install -m 644 "$viru_web/index.html" /var/www/viru-tb2/.index-tb2
+  sudo mv /var/www/viru-tb2/.index-tb2 /var/www/viru-tb2/index.html
+)
+```
+
+Comprueba el bloque de `viru-pc4` en `/etc/caddy/Caddyfile`. Si aún tiene solo el proxy de PC4, edita ese bloque con `sudo nano /etc/caddy/Caddyfile` y usa:
+
+```caddyfile
+viru-pc4.brazilsouth.cloudapp.azure.com {
+    handle /api/* {
+        reverse_proxy 127.0.0.1:8080
+    }
+    handle {
+        root * /var/www/viru-tb2
+        try_files {path} /index.html
+        file_server
+    }
+}
+```
+
+```bash
+sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy
+curl -fsS -o /dev/null -w 'Web HTTPS: %{http_code}\n' https://viru-pc4.brazilsouth.cloudapp.azure.com/login
+curl -fsS https://viru-pc4.brazilsouth.cloudapp.azure.com/api/catalogo/riego
+```
+
+El código de la web debe ser 200 y la consulta de catálogo debe devolver JSON. [Configuración de SPA y API en Caddy](https://caddyserver.com/docs/caddyfile/patterns#single-page-apps-spas)
+
+Si retomas un paso con el repositorio ya clonado, entra a la carpeta indicada y ejecuta `git pull --ff-only` antes de seguir. Hazlo tanto en Azure como en la VM local cuando corresponda.
 
 ### Demostración
 
