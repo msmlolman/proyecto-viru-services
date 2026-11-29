@@ -34,7 +34,7 @@ public class Mensaje {
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "region_id")
-    private Region region;
+    private Sector region;
 
     @Column(name = "riego_en")
     private Instant riegoEn;
@@ -46,7 +46,7 @@ public class Mensaje {
     private Instant creadoEn;
 
     public Mensaje(User autor, TipoMensaje tipo, AlcanceMensaje alcance, JuntaRegante juntaRegante,
-                   Region region, Instant riegoEn, String nota, Instant creadoEn) {
+                   Sector region, Instant riegoEn, String nota, Instant creadoEn) {
         this.autor = autor;
         this.tipo = tipo;
         this.alcance = alcance;

@@ -86,6 +86,29 @@ public class EToService {
         etoRepository.save(etoDiario);
     }
 
+    public Double obtenerEtoDeFecha(LocalDate fecha) {
+        // Buscamos el cálculo EXACTO de esa fecha en la base de datos
+        return etoRepository.findByFechaAndTipo(fecha, "EXACT")
+                .map(EToDiario::getEtoMm)
+                .orElse(0.0); // Si no hay datos, devolvemos 0
+    }
+
+    public Double obtenerPrecipitacionDeFecha(LocalDate fecha) {
+        Instant start = fecha.atStartOfDay(ZoneId.of("America/Bogota")).toInstant();
+        Instant end = fecha.plusDays(1).atStartOfDay(ZoneId.of("America/Bogota")).toInstant();
+
+        List<Lectura> lecturas = lecturaRepository.findByTipoAndMedidoEnBetween(
+                TipoDispositivo.ESTACION_METEO, start, end);
+
+        // Sumamos toda la lluvia caída en el día
+        return lecturas.stream()
+                .filter(l -> l.getVariable().equalsIgnoreCase("precipitacion") || l.getVariable().equalsIgnoreCase("lluvia"))
+                .map(Lectura::getValor)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .doubleValue();
+    }
+
+
     // Helpers
     private Optional<BigDecimal> extractMax(List<Lectura> lecturas, String varName) {
         return lecturas.stream().filter(l -> l.getVariable().equalsIgnoreCase(varName))

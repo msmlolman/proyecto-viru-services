@@ -15,5 +15,5 @@ public interface AgricultorRepository extends JpaRepository<Agricultor, Long> {
     List<Agricultor> findByJuntaRegante_Id(Integer juntaId);
 
     /** Recipients of a message with alcance REGION (every junta in that region). */
-    List<Agricultor> findByJuntaRegante_Region_Id(Integer regionId);
+    List<Agricultor> findByJuntaRegante_Sector_Id(Integer sectorId);
 }

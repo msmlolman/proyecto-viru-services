@@ -34,7 +34,7 @@ curl -X POST http://localhost:8080/api/admin/mensajes \
 
 ## Assumptions to verify
 
-1. `Region`: table `region` (`id`, `nombre`) and column `junta_regante.region_id`.
+1. `Sector`: table `region` (`id`, `nombre`) and column `junta_regante.region_id`.
 2. `dispositivo.tipo` holds `CAUDALIMETRO_RIO`, `CAUDALIMETRO_CANAL` or `ESTACION_METEO`.
 3. `transaccion.recibido_nube_en` and `guardado_bd_en` are nullable (the SQL script makes them so).
 4. The device payload (`IngestRequestDTO`) is a guess; adjust it to what the devices really send.
