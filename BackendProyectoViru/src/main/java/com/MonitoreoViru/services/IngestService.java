@@ -33,7 +33,7 @@ public class IngestService {
     public IngestService(DispositivoRepository dispositivoRepository,
                          TransmisionRepository transmisionRepository,
                          LecturaRepository lecturaRepository,
-                         ApplicationEventPublisher events) {
+                         ApplicationEventPublisher events, EToService etoService) {
         this.dispositivoRepository = dispositivoRepository;
         this.transmisionRepository = transmisionRepository;
         this.lecturaRepository = lecturaRepository;
@@ -83,6 +83,7 @@ public class IngestService {
                 dispositivo.getTipo(),
                 medidoEn,
                 slot.getEstado(),
-                req.variables()));
+                req.variables()
+        ));
     }
 }
