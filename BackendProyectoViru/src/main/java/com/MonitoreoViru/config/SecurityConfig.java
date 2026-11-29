@@ -52,6 +52,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/users/login", "/api/users/register/**").permitAll()
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
                         .requestMatchers("/api/farmer/**").hasRole("FARMER")
+                        .requestMatchers("/api/internal/**").hasRole("ADMIN")
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth -> oauth
                         .jwt(jwt -> jwt.jwtAuthenticationConverter(converter)));
