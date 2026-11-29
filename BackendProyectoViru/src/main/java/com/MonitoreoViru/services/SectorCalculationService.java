@@ -1,130 +1,141 @@
 package com.MonitoreoViru.services;
 
+import com.MonitoreoViru.calculation.DemandaHidrica;
 import com.MonitoreoViru.dto.CaudalResponseDTO;
 import com.MonitoreoViru.dto.SectorConfigRequestDTO;
-import com.MonitoreoViru.models.CaudalDiario;
-import com.MonitoreoViru.models.Sector;
+import com.MonitoreoViru.dto.SectorResponseDTO;
+import com.MonitoreoViru.exceptions.DatosMeteorologicosInsuficientesException;
+import com.MonitoreoViru.exceptions.RecursoNoEncontradoException;
+import com.MonitoreoViru.models.*;
 import com.MonitoreoViru.repository.CaudalDiarioRepository;
+import com.MonitoreoViru.repository.DispositivoRepository;
+import com.MonitoreoViru.repository.EToDiarioRepository;
 import com.MonitoreoViru.repository.SectorRepository;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
 @Service
 public class SectorCalculationService {
+    private final SectorRepository sectores;
+    private final DispositivoRepository dispositivos;
+    private final CaudalDiarioRepository caudales;
+    private final EToDiarioRepository calculosEto;
+    private final EToService clima;
 
-    private static final Logger log = LoggerFactory.getLogger(SectorCalculationService.class);
-
-    private final SectorRepository sectorRepository;
-    private final CaudalDiarioRepository caudalRepository;
-    private final ObjectMapper objectMapper;
-
-    public SectorCalculationService(SectorRepository sectorRepository,
-                                    CaudalDiarioRepository caudalRepository,
-                                    ObjectMapper objectMapper) {
-        this.sectorRepository = sectorRepository;
-        this.caudalRepository = caudalRepository;
-        this.objectMapper = objectMapper;
+    public SectorCalculationService(SectorRepository sectores, DispositivoRepository dispositivos,
+                                    CaudalDiarioRepository caudales, EToDiarioRepository calculosEto,
+                                    EToService clima) {
+        this.sectores = sectores;
+        this.dispositivos = dispositivos;
+        this.caudales = caudales;
+        this.calculosEto = calculosEto;
+        this.clima = clima;
     }
 
-    // 1. Guardar la configuración del Admin
-    @Transactional
-    public void guardarConfiguracion(Integer sectorId, SectorConfigRequestDTO config) throws Exception {
-        Sector sector = sectorRepository.findById(sectorId)
-                .orElseThrow(() -> new RuntimeException("Sector no encontrado"));
+    @Transactional(readOnly = true)
+    public List<SectorResponseDTO> listar() {
+        return sectores.findAllByOrderByNombreAsc().stream().map(SectorResponseDTO::de).toList();
+    }
 
+    @Transactional
+    public Integer crear(String nombre) {
+        String normalizado = nombre.strip();
+        if (sectores.findByNombre(normalizado).isPresent()) {
+            throw new IllegalArgumentException("El sector ya existe.");
+        }
+        return sectores.save(new Sector(normalizado)).getId();
+    }
+
+    @Transactional
+    public void guardarConfiguracion(Integer id, SectorConfigRequestDTO config) {
+        Sector sector = bloquear(id);
+        if (!Double.isFinite(config.areaTotalHa())
+                || config.kcPonderadoMeses().stream().anyMatch(kc -> !Double.isFinite(kc))
+                || (config.areasMensualesHa() != null && config.areasMensualesHa().stream()
+                .anyMatch(area -> !Double.isFinite(area) || area > config.areaTotalHa()))) {
+            throw new IllegalArgumentException("Verifica el área total, las áreas mensuales y los Kc.");
+        }
         sector.setEficienciaRiego(config.eficienciaRiego());
         sector.setHorasRiegoDiarias(config.horasRiegoDiarias());
         sector.setAreaTotalHa(config.areaTotalHa());
-
-        // Convertimos la lista de Java al String JSONB para PostgreSQL
-        String kcJson = objectMapper.writeValueAsString(config.kcPonderadoMeses());
-        sector.setKcPonderadoMeses(kcJson);
-
-        sectorRepository.save(sector);
-        log.info("Configuración guardada para el sector: {}", sector.getNombre());
+        sector.setKcPonderadoMeses(List.copyOf(config.kcPonderadoMeses()));
+        sector.setAreasMensualesHa(config.areasMensualesHa() == null ? null : List.copyOf(config.areasMensualesHa()));
+        if (config.estacionId() != null) {
+            sector.setEstacion(dispositivo(config.estacionId(), TipoDispositivo.ESTACION_METEO));
+        }
+        if (config.cabeceraId() != null) {
+            sector.setCabecera(dispositivo(config.cabeceraId(), TipoDispositivo.CAUDALIMETRO_CANAL));
+        }
+        if (config.latitudMeteo() != null) sector.setLatitudMeteo(config.latitudMeteo());
+        if (config.altitudMeteoM() != null) sector.setAltitudMeteoM(config.altitudMeteoM());
+        if (config.soloSimulacion() != null) sector.setSoloSimulacion(config.soloSimulacion());
     }
 
-    // 2. El cálculo diario (El "Excel" en Java)
     @Transactional
-    public void calcularCaudalDiario(Sector sector, double etoMm, double precipitacionMm, LocalDate fecha) throws Exception {
-
-        // Validar que el sector tenga configuración
-        if (sector.getKcPonderadoMeses() == null || sector.getEficienciaRiego() == null) {
-            log.warn("El sector {} no tiene configuración completa. Saltando cálculo.", sector.getNombre());
-            return;
+    public CaudalResponseDTO calcular(Integer id, LocalDate fecha, boolean simulada) {
+        if (!fecha.isBefore(LocalDate.now(EToService.LIMA))) {
+            throw new DatosMeteorologicosInsuficientesException("Selecciona un día completo anterior al actual.");
         }
-
-        // A. Obtener el Kc del mes actual
-        List<Double> kcList = objectMapper.readValue(
-                sector.getKcPonderadoMeses(),
-                new TypeReference<List<Double>>() {}
-        );
-        int mesIndex = fecha.getMonthValue() - 1; // 0 = Enero, 11 = Diciembre
-        double kcActual = kcList.get(mesIndex);
-
-        // B. Fórmulas del Excel
-        // Evapotranspiracion Real (ETc)
-        double etc = etoMm * kcActual;
-
-        // Deficit (Demanda Unitaria Neta) -> Max(0, ETc - Lluvia)
-        double deficitMm = Math.max(0, etc - precipitacionMm);
-
-        // Demanda Unitaria (m3/ha) -> deficit * 10
-        double demandaUnitariaM3Ha = deficitMm * 10;
-
-        // Requerimiento Bruto (m3/ha) -> demanda / eficiencia
-        double reqBrutoM3Ha = demandaUnitariaM3Ha / sector.getEficienciaRiego();
-
-        // Caudal (l/s) -> (reqBruto * areaTotal) / (3.6 * horasRiego)
-        double caudalLs = (reqBrutoM3Ha * sector.getAreaTotalHa()) / (3.6 * sector.getHorasRiegoDiarias());
-
-        // Volumen Total (m3) -> caudal * horas * 3600 / 1000
-        double volumenM3 = (caudalLs * sector.getHorasRiegoDiarias() * 3600) / 1000.0;
-
-        // C. Verificar si ya existe el registro para esta fecha
-        Optional<CaudalDiario> existente = caudalRepository.findBySectorAndFecha(sector, fecha);
-
-        if (existente.isPresent()) {
-            // Si ya existe, es un registro histórico inmutable. No lo modificamos.
-            log.warn("El caudal para el sector {} en la fecha {} ya fue calculado. No se sobrescribe.",
-                    sector.getNombre(), fecha);
-            return;
+        Sector sector = bloquear(id);
+        if (!sector.configurado() || (sector.isSoloSimulacion() && !simulada)
+                || !sector.getEstacion().isActivo() || !sector.getCabecera().isActivo()) {
+            throw new DatosMeteorologicosInsuficientesException(
+                    "Configura los parámetros, la estación y la cabecera activas para el tipo de lectura elegido.");
         }
+        Optional<CaudalDiario> existente = caudales.findBySectorAndFechaAndSimulada(sector, fecha, simulada);
+        if (existente.isPresent()) return CaudalResponseDTO.de(existente.get());
 
-        // D. Crear y guardar el nuevo registro usando el Factory Method
-        CaudalDiario nuevoCaudal = CaudalDiario.crearNuevo(
-                sector,
-                fecha,
-                etoMm,
-                kcActual,
-                caudalLs,
-                volumenM3
-        );
-
-        caudalRepository.save(nuevoCaudal);
-        log.info("Caudal calculado para el sector {}: {} l/s", sector.getNombre(), caudalLs);
+        var meteo = clima.calcular(sector, fecha, simulada);
+        int mes = fecha.getMonthValue();
+        double area = sector.areaEn(mes);
+        double kc = sector.getKcPonderadoMeses().get(mes - 1);
+        var demanda = DemandaHidrica.estimar(meteo.etoMm(), meteo.precipitacionMm(), kc, area,
+                sector.getEficienciaRiego(), sector.getHorasRiegoDiarias(), 1);
+        calculosEto.save(new EToDiario(sector, fecha, simulada, meteo.etoMm(), meteo.parametros()));
+        var caudal = caudales.save(new CaudalDiario(sector, fecha, simulada, meteo.etoMm(),
+                meteo.precipitacionMm(), kc, area, demanda));
+        return CaudalResponseDTO.de(caudal);
     }
 
-    // 3. Obtener el resultado para el Admin
-    public CaudalResponseDTO obtenerCaudal(Sector sector, LocalDate fecha) {
-        CaudalDiario resultado = caudalRepository.findBySectorAndFecha(sector, fecha)
-                .orElseThrow(() -> new RuntimeException("No hay cálculo de caudal para la fecha: " + fecha));
+    @Transactional(readOnly = true)
+    public CaudalResponseDTO obtenerCaudal(Integer id, LocalDate fecha, boolean simulada) {
+        Sector sector = sectores.findById(id).orElseThrow(SectorCalculationService::noEncontrado);
+        return caudales.findBySectorAndFechaAndSimulada(sector, fecha, simulada)
+                .map(CaudalResponseDTO::de)
+                .orElseThrow(() -> new RecursoNoEncontradoException("Aún no hay cálculo para esa fecha y origen."));
+    }
 
-        return new CaudalResponseDTO(
-                resultado.getFecha(),
-                sector.getNombre(),
-                resultado.getEtoMm(),
-                resultado.getKcPonderado(),
-                resultado.getCaudalLs(),
-                resultado.getVolumenM3()
-        );
+    @Transactional(readOnly = true)
+    public List<CaudalResponseDTO> recientes() {
+        var resultados = new ArrayList<CaudalResponseDTO>();
+        for (Sector sector : sectores.findAllByOrderByNombreAsc()) {
+            if (sector.getCabecera() == null || !sector.getCabecera().isActivo()) continue;
+            if (!sector.isSoloSimulacion()) agregarReciente(resultados, sector, false);
+            agregarReciente(resultados, sector, true);
+        }
+        return resultados;
+    }
+
+    private void agregarReciente(List<CaudalResponseDTO> resultados, Sector sector, boolean simulada) {
+        caudales.findFirstBySectorAndCabeceraAndSimuladaOrderByFechaDesc(sector, sector.getCabecera(), simulada)
+                .map(CaudalResponseDTO::de).ifPresent(resultados::add);
+    }
+
+    private Dispositivo dispositivo(Long id, TipoDispositivo tipo) {
+        return dispositivos.findById(id).filter(d -> d.isActivo() && d.getTipo() == tipo)
+                .orElseThrow(() -> new IllegalArgumentException("Selecciona un sensor activo del tipo " + tipo + "."));
+    }
+
+    private Sector bloquear(Integer id) {
+        return sectores.bloquear(id).orElseThrow(SectorCalculationService::noEncontrado);
+    }
+
+    private static RecursoNoEncontradoException noEncontrado() {
+        return new RecursoNoEncontradoException("Sector no encontrado.");
     }
 }

@@ -1,10 +1,8 @@
 package com.MonitoreoViru.repository;
 
 import com.MonitoreoViru.models.Lectura;
-import com.MonitoreoViru.models.TipoDispositivo;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
-import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
 import java.util.Collection;
@@ -33,4 +31,10 @@ public interface LecturaRepository extends JpaRepository<Lectura, Long> {
             WHERE l.dispositivo_id = :id ORDER BY l.medido_en, l.id
             """, nativeQuery = true)
     List<Lectura> historial(Long id, int limite);
+    @Query("""
+            select l from Lectura l
+            where l.dispositivo.id = :dispositivoId and l.simulada = :simulada
+              and l.medidoEn >= :inicio and l.medidoEn < :fin
+            """)
+    List<Lectura> paraEto(Long dispositivoId, Instant inicio, Instant fin, boolean simulada);
 }

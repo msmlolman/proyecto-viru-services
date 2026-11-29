@@ -20,10 +20,10 @@ public class JuntaRegante {
     @Column(name = "creada_en")
     private LocalDateTime creadaEn;
 
-    // NEW: sector ("area") of this junta. The column sector_id already exists in the database.
+    // NEW: region ("area") of this junta. The column region_id already exists in the database.
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "sector_id")
+    @JoinColumn(name = "region_id")
     @ToString.Exclude
     @EqualsAndHashCode.Exclude
-    private Sector sector;
+    private Region region;
 }
