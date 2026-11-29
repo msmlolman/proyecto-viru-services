@@ -1,54 +1,68 @@
 package com.MonitoreoViru.models;
 
+import com.MonitoreoViru.calculation.DemandaHidrica;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+
 import java.time.Instant;
 import java.time.LocalDate;
 
 @Entity
 @Table(name = "caudal_diario")
 @Getter
-@NoArgsConstructor // Required by JPA to fetch from DB
+@NoArgsConstructor
 public class CaudalDiario {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @ManyToOne(fetch = FetchType.LAZY)
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "sector_id", nullable = false)
     private Sector sector;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "cabecera_id", nullable = false)
+    private Dispositivo cabecera;
 
     @Column(nullable = false)
     private LocalDate fecha;
 
+    @Column(nullable = false)
+    private boolean simulada;
+
     @Column(name = "eto_mm", nullable = false)
-    private Double etoMm;
+    private double etoMm;
+
+    @Column(name = "precipitacion_mm", nullable = false)
+    private double precipitacionMm;
+
+    @Column(name = "area_ha", nullable = false)
+    private double areaHa;
 
     @Column(name = "kc_ponderado", nullable = false)
-    private Double kcPonderado;
+    private double kcPonderado;
 
     @Column(name = "caudal_ls", nullable = false)
-    private Double caudalLs;
+    private double caudalLs;
 
     @Column(name = "volumen_m3", nullable = false)
-    private Double volumenM3;
+    private double volumenM3;
 
     @Column(name = "created_at", nullable = false, updatable = false)
-    private Instant createdAt;
+    private Instant createdAt = Instant.now();
 
-    // --- STATIC FACTORY METHOD ---
-    // This is how you create a NEW record. No setters needed.
-    public static CaudalDiario crearNuevo(Sector sector, LocalDate fecha, Double etoMm,
-                                          Double kcPonderado, Double caudalLs, Double volumenM3) {
-        CaudalDiario nuevo = new CaudalDiario();
-        nuevo.sector = sector;
-        nuevo.fecha = fecha;
-        nuevo.etoMm = etoMm;
-        nuevo.kcPonderado = kcPonderado;
-        nuevo.caudalLs = caudalLs;
-        nuevo.volumenM3 = volumenM3;
-        nuevo.createdAt = Instant.now();
-        return nuevo;
+    public CaudalDiario(Sector sector, LocalDate fecha, boolean simulada, double etoMm, double precipitacionMm,
+                        double kc, double areaHa, DemandaHidrica.Resultado demanda) {
+        this.sector = sector;
+        this.cabecera = sector.getCabecera();
+        this.fecha = fecha;
+        this.simulada = simulada;
+        this.etoMm = etoMm;
+        this.precipitacionMm = precipitacionMm;
+        this.kcPonderado = kc;
+        this.areaHa = areaHa;
+        this.caudalLs = demanda.caudalLs();
+        this.volumenM3 = demanda.volumenM3();
     }
 }

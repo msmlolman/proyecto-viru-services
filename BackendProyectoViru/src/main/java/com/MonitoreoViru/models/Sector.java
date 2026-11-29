@@ -7,41 +7,66 @@ import lombok.Setter;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
+import java.util.List;
+
 @Entity
 @Table(name = "sector")
 @Getter
+@Setter
 @NoArgsConstructor
 public class Sector {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY) // Para que PostgreSQL asigne el ID automáticamente
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Integer id;
 
-    @Setter // Permitimos cambiar el nombre si hay un error de tipeo
-    @Column(nullable = false, unique = true)
+    @Column(nullable = false, unique = true, length = 120)
     private String nombre;
 
     @Column(name = "eficiencia_riego")
     private Double eficienciaRiego;
 
-    @Column(name = "horas_riego_diarias")
-    private Integer horasRiegoDiarias = 24;
+    @Column(name = "horas_riego_diarias", nullable = false)
+    private int horasRiegoDiarias = 24;
 
     @Column(name = "area_total_ha")
     private Double areaTotalHa;
 
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "kc_ponderado_meses", columnDefinition = "jsonb")
-    private String kcPonderadoMeses;
+    private List<Double> kcPonderadoMeses;
 
-    // Constructor para crear un sector limpio
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "areas_mensuales_ha", columnDefinition = "jsonb")
+    private List<Double> areasMensualesHa;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "estacion_id")
+    private Dispositivo estacion;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "cabecera_id", unique = true)
+    private Dispositivo cabecera;
+
+    @Column(name = "latitud_meteo")
+    private Double latitudMeteo;
+
+    @Column(name = "altitud_meteo_m")
+    private Double altitudMeteoM;
+
+    @Column(name = "solo_simulacion", nullable = false)
+    private boolean soloSimulacion;
+
     public Sector(String nombre) {
         this.nombre = nombre;
     }
 
-    // Setters para la configuración (usados por el SectorCalculationService)
-    public void setEficienciaRiego(Double eficienciaRiego) { this.eficienciaRiego = eficienciaRiego; }
-    public void setHorasRiegoDiarias(Integer horasRiegoDiarias) { this.horasRiegoDiarias = horasRiegoDiarias; }
-    public void setAreaTotalHa(Double areaTotalHa) { this.areaTotalHa = areaTotalHa; }
-    public void setKcPonderadoMeses(String kcPonderadoMeses) { this.kcPonderadoMeses = kcPonderadoMeses; }
+    public boolean configurado() {
+        return eficienciaRiego != null && areaTotalHa != null && kcPonderadoMeses != null
+                && estacion != null && cabecera != null && latitudMeteo != null && altitudMeteoM != null;
+    }
+
+    public double areaEn(int mes) {
+        return areasMensualesHa == null ? areaTotalHa : areasMensualesHa.get(mes - 1);
+    }
 }
