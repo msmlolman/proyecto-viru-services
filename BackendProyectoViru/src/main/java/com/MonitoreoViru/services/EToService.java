@@ -2,137 +2,108 @@ package com.MonitoreoViru.services;
 
 import com.MonitoreoViru.calculation.EToCalculator;
 import com.MonitoreoViru.dto.DailyWeatherSummaryDTO;
-import com.MonitoreoViru.models.EToDiario;
-import com.MonitoreoViru.models.Lectura;
-import com.MonitoreoViru.models.TipoDispositivo;
-import com.MonitoreoViru.repository.EToDiarioRepository;
+import com.MonitoreoViru.exceptions.DatosMeteorologicosInsuficientesException;
+import com.MonitoreoViru.models.Sector;
 import com.MonitoreoViru.repository.LecturaRepository;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
-import java.time.temporal.ChronoUnit;
-import java.util.List;
-import java.util.Optional;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
 
 @Service
 public class EToService {
+    public static final ZoneId LIMA = ZoneId.of("America/Lima");
 
-    private final LecturaRepository lecturaRepository;
-    private final EToDiarioRepository etoRepository;
+    public record Resultado(double etoMm, double precipitacionMm, Map<String, Object> parametros) {}
+
+    private enum Variable {
+        TEMPERATURA, HUMEDAD, VIENTO, RADIACION, PRECIPITACION;
+
+        static Variable de(String nombre) {
+            return switch (nombre.toLowerCase(Locale.ROOT)) {
+                case "temperatura" -> TEMPERATURA;
+                case "humedad" -> HUMEDAD;
+                case "viento" -> VIENTO;
+                case "radiacion" -> RADIACION;
+                case "precipitacion", "lluvia" -> PRECIPITACION;
+                default -> null;
+            };
+        }
+
+        boolean valida(String unidad, double valor) {
+            String u = unidad == null ? "" : unidad.trim().toLowerCase(Locale.ROOT);
+            if (!Double.isFinite(valor)) return false;
+            return switch (this) {
+                case TEMPERATURA -> (u.equals("c") || u.equals("°c")) && valor >= -80 && valor <= 75;
+                case HUMEDAD -> u.equals("%") && valor >= 0 && valor <= 100;
+                case VIENTO -> u.equals("m/s") && valor >= 0;
+                case RADIACION -> (u.equals("w/m2") || u.equals("w/m²")) && valor >= 0;
+                case PRECIPITACION -> u.equals("mm") && valor >= 0;
+            };
+        }
+    }
+
+    private final LecturaRepository lecturas;
     private final EToCalculator calculator;
 
-    // Configuration (can be moved to application.properties)
-    private final ZoneId farmZone = ZoneId.of("America/Bogota");
-    private final double latitude = 2.4448;
-
-    public EToService(LecturaRepository lecturaRepository, EToDiarioRepository etoRepository, EToCalculator calculator) {
-        this.lecturaRepository = lecturaRepository;
-        this.etoRepository = etoRepository;
+    public EToService(LecturaRepository lecturas, EToCalculator calculator) {
+        this.lecturas = lecturas;
         this.calculator = calculator;
     }
 
-    @Transactional
-    public void calculateDailyETo(LocalDate date, boolean isExact) {
-        // 1. Calculate start and end of day in UTC based on farm timezone
-        Instant start = date.atStartOfDay(farmZone).toInstant();
-        Instant end = date.plusDays(1).atStartOfDay(farmZone).toInstant();
-
-        // 2. Fetch readings
-        List<Lectura> lecturas = lecturaRepository.findByTipoAndMedidoEnBetween(
-                TipoDispositivo.ESTACION_METEO, start, end);
-
-        if (lecturas.isEmpty()) {
-            return; // No data to process
+    Resultado calcular(Sector sector, LocalDate fecha, boolean simulada) {
+        Instant inicio = fecha.atStartOfDay(LIMA).toInstant();
+        Instant fin = fecha.plusDays(1).atStartOfDay(LIMA).toInstant();
+        int intervalo = sector.getEstacion().getIntervaloSegundos();
+        long segundos = Duration.between(inicio, fin).getSeconds();
+        if (intervalo <= 0 || segundos % intervalo != 0) {
+            throw new IllegalArgumentException("El intervalo de la estación debe dividir el día completo.");
+        }
+        int esperadas = Math.toIntExact(segundos / intervalo);
+        Map<Long, EnumMap<Variable, Double>> muestras = new HashMap<>();
+        for (var lectura : lecturas.paraEto(sector.getEstacion().getId(), inicio, fin, simulada)) {
+            Variable variable = Variable.de(lectura.getVariable());
+            if (variable == null) continue;
+            double valor = lectura.getValor().doubleValue();
+            long posicion = Duration.between(inicio, lectura.getMedidoEn()).toSeconds() / intervalo;
+            var muestra = muestras.computeIfAbsent(posicion, key -> new EnumMap<>(Variable.class));
+            if (!variable.valida(lectura.getUnidad(), valor) || muestra.putIfAbsent(variable, valor) != null) {
+                throw new DatosMeteorologicosInsuficientesException(
+                        "La estación reportó unidades inválidas o valores repetidos en un intervalo.");
+            }
         }
 
-        // 3. Extract and aggregate data (assuming standard variable names)
-        Optional<BigDecimal> tmax = extractMax(lecturas, "temperatura");
-        Optional<BigDecimal> tmin = extractMin(lecturas, "temperatura");
-        Optional<BigDecimal> tmean = extractAvg(lecturas, "temperatura");
-        Optional<BigDecimal> rhMean = extractAvg(lecturas, "humedad");
-        Optional<BigDecimal> windMean = extractAvg(lecturas, "viento");
-
-        // Radiation is special: we need to integrate W/m2 to MJ/m2/day.
-        // If the station sends radiation in W/m2 at regular intervals (e.g., every 15 mins),
-        // we can sum the values and multiply by the interval in seconds, then divide by 1,000,000.
-        // For simplicity here, I assume the station sends MJ/m2 directly, or we do a simple average * 0.0864.
-        Optional<BigDecimal> radSum = extractSum(lecturas, "radiacion");
-
-        if (tmax.isEmpty() || tmin.isEmpty() || tmean.isEmpty() || rhMean.isEmpty() || windMean.isEmpty() || radSum.isEmpty()) {
-            return; // Incomplete data for the day
+        int completas = (int) muestras.values().stream().filter(m -> m.size() == Variable.values().length).count();
+        if (completas != esperadas) {
+            throw new DatosMeteorologicosInsuficientesException(
+                    "Telemetría insuficiente para " + fecha + ": " + completas + " de " + esperadas
+                            + " intervalos completos.");
         }
 
-        DailyWeatherSummaryDTO summary = new DailyWeatherSummaryDTO(
-                tmax.get(), tmin.get(), tmean.get(), rhMean.get(), windMean.get(), radSum.get()
-        );
+        var valores = muestras.values();
+        var temperaturas = valores.stream().mapToDouble(m -> m.get(Variable.TEMPERATURA)).summaryStatistics();
+        double humedad = valores.stream().mapToDouble(m -> m.get(Variable.HUMEDAD)).average().orElseThrow();
+        double viento = valores.stream().mapToDouble(m -> m.get(Variable.VIENTO)).average().orElseThrow();
+        double radiacion = valores.stream().mapToDouble(m -> m.get(Variable.RADIACION)).sum()
+                * intervalo / 1_000_000.0;
+        double precipitacion = valores.stream().mapToDouble(m -> m.get(Variable.PRECIPITACION)).sum();
 
-        // 4. Calculate ETo
-        double etoMm = calculator.calculateETo(summary, latitude, date.getDayOfYear());
-
-        // 5. Save or update
-        String type = isExact ? "EXACT" : "PROJECTED";
-        EToDiario etoDiario = etoRepository.findByFechaAndTipo(date, type)
-                .orElseGet(() -> new EToDiario(date, type, 0.0, "{}"));
-
-        etoDiario.setEtoMm(etoMm);
-        // Optional: serialize the summary to JSON and save in parametrosJson
-        etoDiario.setParametrosJson("{\"tmax\":" + tmax.get() + ",\"tmin\":" + tmin.get() + ",\"rad\":" + radSum.get() + "}");
-
-        etoRepository.save(etoDiario);
+        var resumen = new DailyWeatherSummaryDTO(BigDecimal.valueOf(temperaturas.getMax()),
+                BigDecimal.valueOf(temperaturas.getMin()), BigDecimal.valueOf(temperaturas.getAverage()),
+                BigDecimal.valueOf(humedad), BigDecimal.valueOf(viento), BigDecimal.valueOf(radiacion));
+        double eto = calculator.calculateETo(resumen, sector.getLatitudMeteo(), sector.getAltitudMeteoM(),
+                fecha.getDayOfYear());
+        return new Resultado(eto, precipitacion, Map.of(
+                "tmax", temperaturas.getMax(), "tmin", temperaturas.getMin(),
+                "tmedia", temperaturas.getAverage(), "humedad", humedad, "viento2m", viento,
+                "radiacionMjM2Dia", radiacion, "precipitacionMm", precipitacion, "muestras", completas,
+                "latitud", sector.getLatitudMeteo(), "altitudM", sector.getAltitudMeteoM()));
     }
-
-    public Double obtenerEtoDeFecha(LocalDate fecha) {
-        // Buscamos el cálculo EXACTO de esa fecha en la base de datos
-        return etoRepository.findByFechaAndTipo(fecha, "EXACT")
-                .map(EToDiario::getEtoMm)
-                .orElse(0.0); // Si no hay datos, devolvemos 0
-    }
-
-    public Double obtenerPrecipitacionDeFecha(LocalDate fecha) {
-        Instant start = fecha.atStartOfDay(ZoneId.of("America/Bogota")).toInstant();
-        Instant end = fecha.plusDays(1).atStartOfDay(ZoneId.of("America/Bogota")).toInstant();
-
-        List<Lectura> lecturas = lecturaRepository.findByTipoAndMedidoEnBetween(
-                TipoDispositivo.ESTACION_METEO, start, end);
-
-        // Sumamos toda la lluvia caída en el día
-        return lecturas.stream()
-                .filter(l -> l.getVariable().equalsIgnoreCase("precipitacion") || l.getVariable().equalsIgnoreCase("lluvia"))
-                .map(Lectura::getValor)
-                .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .doubleValue();
-    }
-
-
-    // Helpers
-    private Optional<BigDecimal> extractMax(List<Lectura> lecturas, String varName) {
-        return lecturas.stream().filter(l -> l.getVariable().equalsIgnoreCase(varName))
-                .map(Lectura::getValor).max(BigDecimal::compareTo);
-    }
-
-    private Optional<BigDecimal> extractMin(List<Lectura> lecturas, String varName) {
-        return lecturas.stream().filter(l -> l.getVariable().equalsIgnoreCase(varName))
-                .map(Lectura::getValor).min(BigDecimal::compareTo);
-    }
-
-    private Optional<BigDecimal> extractAvg(List<Lectura> lecturas, String varName) {
-        List<BigDecimal> vals = lecturas.stream().filter(l -> l.getVariable().equalsIgnoreCase(varName))
-                .map(Lectura::getValor).toList();
-        if (vals.isEmpty()) return Optional.empty();
-        BigDecimal sum = vals.stream().reduce(BigDecimal.ZERO, BigDecimal::add);
-        return Optional.of(sum.divide(BigDecimal.valueOf(vals.size()), 4, RoundingMode.HALF_UP));
-    }
-
-    private Optional<BigDecimal> extractSum(List<Lectura> lecturas, String varName) {
-        List<BigDecimal> vals = lecturas.stream().filter(l -> l.getVariable().equalsIgnoreCase(varName))
-                .map(Lectura::getValor).toList();
-        if (vals.isEmpty()) return Optional.empty();
-        return Optional.of(vals.stream().reduce(BigDecimal.ZERO, BigDecimal::add));
-    }
-
 }
