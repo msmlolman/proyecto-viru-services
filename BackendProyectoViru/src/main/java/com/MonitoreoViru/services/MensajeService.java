@@ -9,7 +9,7 @@ import com.MonitoreoViru.models.Dispositivo;
 import com.MonitoreoViru.models.Entrega;
 import com.MonitoreoViru.models.JuntaRegante;
 import com.MonitoreoViru.models.Mensaje;
-import com.MonitoreoViru.models.Region;
+import com.MonitoreoViru.models.Sector;
 import com.MonitoreoViru.models.TipoMensaje;
 import com.MonitoreoViru.models.User;
 import com.MonitoreoViru.repository.AgricultorRepository;
@@ -59,7 +59,7 @@ public class MensajeService {
         validarCoherencia(req);
 
         JuntaRegante junta = null;
-        Region region = null;
+        Sector sector = null;
         List<Agricultor> destinatarios;
 
         if (req.alcance() == AlcanceMensaje.JUNTA) {
@@ -67,9 +67,9 @@ public class MensajeService {
                     .orElseThrow(() -> new RecursoNoEncontradoException("Junta regante no encontrada"));
             destinatarios = agricultorRepository.findByJuntaRegante_Id(junta.getId());
         } else {
-            region = regionRepository.findById(req.regionId())
+            sector = regionRepository.findById(req.regionId())
                     .orElseThrow(() -> new RecursoNoEncontradoException("Región no encontrada"));
-            destinatarios = agricultorRepository.findByJuntaRegante_Region_Id(region.getId());
+            destinatarios = agricultorRepository.findByJuntaRegante_Sector_Id(sector.getId());
         }
 
         if (destinatarios.isEmpty()) {
@@ -78,7 +78,7 @@ public class MensajeService {
 
         User autor = userRepository.getReferenceById(autorUserId);
         Mensaje mensaje = mensajeRepository.save(new Mensaje(
-                autor, req.tipo(), req.alcance(), junta, region,
+                autor, req.tipo(), req.alcance(), junta, sector,
                 req.riegoEn(), req.nota(), Instant.now()));
 
         guardarEntregas(mensaje, destinatarios);
