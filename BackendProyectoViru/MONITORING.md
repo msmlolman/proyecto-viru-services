@@ -93,3 +93,44 @@ VIRU_SMTP_CLAVE=clave-smtp
 Conserva la autenticación y STARTTLS para el proveedor de Azure. La aplicación arranca con correo desactivado por defecto. Activa el envío al iniciar el servicio con las variables anteriores. En modo de laboratorio, un mensaje simulado sin buzón de prueba se registra como omitido.
 
 El envío usa `JavaMailSender` y `SimpleMailMessage`, siguiendo el servicio de correo de Yachani. [Código de referencia](https://github.com/KeniChris/Yachani-api/blob/main/src/main/java/com/yachaniapi/usuario/service/CorreoService.java)
+
+## Demanda hídrica por sector
+
+La migración 004 amplía el esquema app_pc4 después de la 003. Los sectores de riego guardan una estación meteorológica y un sensor en cabecera. El cálculo usa los parámetros mensuales del sector. Los resultados y sus entradas meteorológicas quedan guardados por sector, fecha y origen.
+
+### Instalación en el laboratorio de Virú
+
+Desde la máquina de PostgreSQL, con un respaldo de riego_viru_pc4 y la migración 003 aplicada:
+
+```bash
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d riego_viru_pc4 < sql/004_demanda_hidrica.sql
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d riego_viru_pc4 < sql/demo_demanda_tb2.sql
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d riego_viru_pc4 < sql/demo_series_tb2.sql
+```
+
+Compila el JAR con mvn clean package, reinicia viru-pc4 y publica la rama equivalente de Angular. El servicio recibe las credenciales desde su configuración de entorno.
+
+### Demostración
+
+1. Inicia sesión con una cuenta de administrador y abre **Sectores** desde el mapa.
+2. Selecciona **Huacapongo**. El escenario utiliza **MET-01** y **CAN-09**, el área activa del mes, 12 valores de Kc y eficiencia de 42,75 %.
+3. En **Demanda diaria**, elige **2026-11-15** y pulsa **Calcular**. El script carga 96 intervalos sintéticos de 15 minutos para esa fecha de Lima. Puedes indicar otra fecha cerrada al ejecutar el script con **-v fecha=AAAA-MM-DD**.
+4. Pulsa **Volver al mapa** y selecciona **CAN-09**. Verás arriba el caudal requerido con su fecha y debajo la última medición de la cabecera. El escenario marca ambas fuentes como simuladas.
+
+Para reproducirlo en Postman con JWT de administrador:
+
+| Acción | Ruta |
+| --- | --- |
+| Ver sectores | GET /api/admin/sectores |
+| Crear sector | POST /api/admin/sectores |
+| Guardar configuración | POST /api/admin/sectores/{id}/configuracion |
+| Calcular | POST /api/admin/sectores/{id}/calcular-manual?fecha=2026-11-15&simulada=true |
+| Consultar resultado | GET /api/admin/sectores/{id}/caudal?fecha=2026-11-15&simulada=true |
+| Consultar referencias del mapa | GET /api/admin/sectores/caudales-recientes |
+
+### Convenciones del cálculo
+
+- El día se delimita en America/Lima. Cada intervalo aporta temperatura en °C, humedad en %, radiación media del intervalo en W/m², viento a 2 m en m/s y precipitación del intervalo en mm. La radiación se integra en MJ/m² por día antes del cálculo de ETo. La precipitación acumulada se usa como aproximación del aporte efectivo en la demostración.
+- ETc = ETo × Kc. La lámina neta se limita a cero. Un mm sobre una hectárea equivale a 10 m³. El volumen bruto se divide entre 3,6 × horas de riego para obtener L/s en una jornada.
+- El Excel usa totales mensuales. Con los valores de noviembre de Huacapongo, el test reproduce **258,2365 L/s** y **669 349,12 m³ en 30 días**. La demo en la web usa un día de telemetría sintética y los parámetros agronómicos de ese mes.
+- La API devuelve HTTP 422 cuando el día está abierto, el sector está incompleto o faltan intervalos. El proceso de las 00:05 en Lima revisa el día anterior con lecturas de campo. El escenario inicial usa coordenadas meteorológicas ilustrativas y se restringe a simulación.
