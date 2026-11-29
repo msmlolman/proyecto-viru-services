@@ -1,5 +1,6 @@
 package com.MonitoreoViru.config;
 
+import com.MonitoreoViru.exceptions.DatosMeteorologicosInsuficientesException;
 import com.MonitoreoViru.exceptions.RecursoNoEncontradoException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
@@ -20,6 +21,11 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(RecursoNoEncontradoException.class)
     ResponseEntity<Map<String, String>> notFound(RecursoNoEncontradoException e) {
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", e.getMessage()));
+    }
+
+    @ExceptionHandler(DatosMeteorologicosInsuficientesException.class)
+    ResponseEntity<Map<String, String>> sinDatos(DatosMeteorologicosInsuficientesException e) {
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(Map.of("error", e.getMessage()));
     }
 
     @ExceptionHandler(IllegalArgumentException.class)
