@@ -89,7 +89,7 @@ def leer_clave():
     return valor
 
 
-def publicar(clave, paquete):
+def publicar(clave, paquete, *, esperado=202):
     """Llega a Caddy por HTTPS local y conserva la verificación del certificado."""
     resultado = subprocess.run(
         ["curl", "-q", "-sS", "--noproxy", "*", "--max-time", "12",
@@ -102,7 +102,7 @@ def publicar(clave, paquete):
     )
     if resultado.returncode:
         raise RuntimeError(f"Error HTTPS: {resultado.stderr.strip()}")
-    if resultado.stdout != "202":
+    if resultado.stdout != str(esperado):
         raise RuntimeError(f"HTTP {resultado.stdout}. Revisa la API y el journal de viru-pc4.")
 
 
