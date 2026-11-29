@@ -7,7 +7,7 @@ import org.springframework.stereotype.Component;
 public class EToCalculator {
 
     // FAO-56 Penman-Monteith
-    public double calculateETo(DailyWeatherSummaryDTO data, double latitude, int dayOfYear) {
+    public double calculateETo(DailyWeatherSummaryDTO data, double latitude, double altitude, int dayOfYear) {
         double tmean = data.tmean().doubleValue();
         double tmax = data.tmax().doubleValue();
         double tmin = data.tmin().doubleValue();
@@ -15,8 +15,8 @@ public class EToCalculator {
         double u2 = data.windSpeed2m().doubleValue();
         double rs = data.radiationMJ().doubleValue();
 
-        // 1. Atmospheric Pressure (assuming altitude of 0 for simplicity, can be configured)
-        double p = 101.3 * Math.pow((293 - 0.0065 * 0) / 293, 5.26);
+        // 1. Presión atmosférica según la altitud de la estación
+        double p = 101.3 * Math.pow((293 - 0.0065 * altitude) / 293, 5.26);
         double gamma = 0.000665 * p;
 
         // 2. Delta (Slope of vapor pressure curve)
@@ -31,10 +31,10 @@ public class EToCalculator {
         double ra = calculateRa(latitude, dayOfYear);
 
         // 5. Net Radiation (Rn)
-        // Assuming Rs/Rso = 1 if measured Rs is clear-sky, or calculate Rso = 0.75 * Ra
-        double rso = 0.75 * ra;
+        double rso = (0.75 + 2e-5 * altitude) * ra;
+        double claridad = rso > 0 ? Math.max(0.3, Math.min(1.0, rs / rso)) : 0.3;
         double rns = (1 - 0.23) * rs;
-        double rnl = (4.903e-9) * (Math.pow(tmax + 273.16, 4) + Math.pow(tmin + 273.16, 4)) / 2.0 * (0.34 - 0.14 * Math.sqrt(ea)) * (1.35 * (rs / rso) - 0.35);
+        double rnl = (4.903e-9) * (Math.pow(tmax + 273.16, 4) + Math.pow(tmin + 273.16, 4)) / 2.0 * (0.34 - 0.14 * Math.sqrt(ea)) * (1.35 * claridad - 0.35);
         double rn = rns - rnl;
 
         // 6. ETo Calculation (G = 0 for daily)
@@ -52,7 +52,8 @@ public class EToCalculator {
         double latRad = Math.toRadians(latitude);
         double dr = 1 + 0.033 * Math.cos((2 * Math.PI / 365) * dayOfYear);
         double delta = 0.409 * Math.sin((2 * Math.PI / 365) * dayOfYear - 1.39);
-        double omega = Math.acos(-Math.tan(latRad) * Math.tan(delta));
+        double cosOmega = -Math.tan(latRad) * Math.tan(delta);
+        double omega = Math.acos(Math.max(-1, Math.min(1, cosOmega)));
         return (24 * 60 / Math.PI) * 0.0820 * dr * (omega * Math.sin(latRad) * Math.sin(delta) + Math.cos(latRad) * Math.cos(delta) * Math.sin(omega));
     }
 }
