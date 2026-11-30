@@ -75,6 +75,39 @@ exit
 
 **4. QoS opcional.** Inicia con `sudo python3 sdn/viru_sdn.py --qos` para que la ingesta utilice la cola 1 en el puerto de s3 hacia APP. Tras un POST de h5, consulta `sh ovs-ofctl -O OpenFlow13 queue-stats s3 1 1`. Los contadores verifican clasificación. Un resultado sobre rendimiento con congestión requiere una medición adicional.
 
+## Prueba integrada en viru-pc4
+
+Usa dos sesiones SSH del mismo Ubuntu en Azure. En la primera arranca Karaf con las funciones del inicio de esta guía. En la segunda, verifica los servicios y arranca Mininet con el acceso a Caddy.
+
+```bash
+hostname
+sudo systemctl is-active caddy viru-pc4 postgresql
+sudo ss -lnt '( sport = :443 or sport = :8080 or sport = :5432 )'
+sudo systemctl start openvswitch-switch
+sudo python3 sdn/viru_sdn.py --azure
+```
+
+El modo Azure conecta el puerto 5 de s3 a una interfaz temporal del Ubuntu, `h9-eth0` con IP `10.77.0.9`. Caddy debe escuchar en TCP 443 en las interfaces del host. OpenDaylight instala el acceso de G2 a ese puerto sobre las rutas principal y alterna. La solicitud conserva el nombre TLS del Caddy desplegado en Azure. Dentro del Ubuntu, Caddy reenvía la ingesta al Spring Boot de `127.0.0.1:8080` y Spring Boot escribe en el PostgreSQL de `127.0.0.1:5432`. Angular consulta esas lecturas.
+
+En el prompt `mininet>`, ejecuta una línea a la vez.
+
+```text
+net
+ingesta_azure normal
+sh ovs-ofctl -O OpenFlow13 dump-group-stats s1
+link s1 s3 down
+ingesta_azure crecida
+sh ovs-ofctl -O OpenFlow13 dump-group-stats s1
+link s1 s3 up
+exit
+```
+
+`ingesta_azure` origina el POST en h6 (G2), pasa por los switches y envía datos sintéticos de CAN-01 al backend desplegado. Busca el HTTP 202, la marca UTC y el número de filas que PostgreSQL devuelve para esa marca. En el panel de Angular, compara la hora y el caudal de Alayo con la salida de crecida. Para comprobar un aviso en bandeja, prepara antes un agricultor de prueba vinculado a CAN-01 con `demo_tb2.py usuarios --lote A1`.
+
+La primera salida del grupo de s1 usa el enlace directo a s3. La segunda salida pasa por s2. Compara el contador de la segunda salida antes y después de la crecida para demostrar por dónde pasó la lectura que aparece en el panel. OpenFlow gobierna la llegada de G2 a Caddy. Las dos comunicaciones posteriores entre capas usan loopback de Ubuntu.
+
+Al salir de Mininet se retira la interfaz temporal. RESTCONF y OpenFlow operan desde el mismo Ubuntu. Los comandos de esta prueba usan la entrada existente del Caddy en Azure.
+
 ## Evidencias en el informe
 
 En **§11.3 Política SDN y pruebas de red**, agrega una figura para el JSON recibido por HTTPS y el puerto de datos abierto desde APP. Agrega otra para el bloqueo y sus contadores. Incluye conmutación y QoS en anexos si los ejecutas. Las capturas del formulario de sectores y del mapa de Huacapongo se toman desde la web de Virú.
