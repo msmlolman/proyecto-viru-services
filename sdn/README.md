@@ -108,6 +108,20 @@ La primera salida del grupo de s1 usa el enlace directo a s3. La segunda salida 
 
 Al salir de Mininet se retira la interfaz temporal. RESTCONF y OpenFlow operan desde el mismo Ubuntu. Los comandos de esta prueba usan la entrada existente del Caddy en Azure.
 
+### Telemetría en vivo para la exposición
+
+Después de arrancar con `--azure`, usa `net` en `mininet>` para mostrar dónde se conecta cada host. Luego inicia el flujo continuo.
+
+```text
+flujo_azure 5
+```
+
+La terminal sigue mostrando los enlaces y un reporte simulado de CAN-01 (Alayo) desde G2 aproximadamente cada cinco segundos. Cada envío muestra el caudal, la marca UTC, el HTTP 202 y las filas verificadas en PostgreSQL. La ruta se identifica por el incremento de los contadores OpenFlow de entrada de G2 a Caddy en s3, puerto 4 por s1 y puerto 3 por s2. Los contadores incluyen paquetes TCP de la solicitud HTTPS.
+
+El cuarto envío baja s1–s3 y comienza la crecida simulada. El octavo restablece el enlace y vuelve al caudal normal. CAN-01 necesita un umbral alto simulado para la crecida. Termina con `Ctrl+C` o usa `flujo_azure 5 12` para limitar la prueba a doce reportes. Si la prueba termina durante la caída, el programa vuelve a levantar el enlace.
+
+Para grabar, deja la terminal junto al detalle de Alayo en Angular. Muestra un envío por la ruta directa y otro durante la caída, con el contador de la ruta alterna en aumento. Compara el caudal y la hora de ese reporte con el panel. El flujo continuo prueba un canal por G2 y usa el despliegue real de Virú para servir y guardar la telemetría simulada.
+
 ## Evidencias en el informe
 
 En **§11.3 Política SDN y pruebas de red**, agrega una figura para el JSON recibido por HTTPS y el puerto de datos abierto desde APP. Agrega otra para el bloqueo y sus contadores. Incluye conmutación y QoS en anexos si los ejecutas. Las capturas del formulario de sectores y del mapa de Huacapongo se toman desde la web de Virú.

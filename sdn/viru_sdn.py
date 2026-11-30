@@ -6,17 +6,19 @@ En la VM de Azure, --azure añade acceso al Caddy desplegado desde G2.
 """
 
 import argparse
+from collections import deque
 from datetime import datetime, timezone
 from getpass import getpass
 from ipaddress import ip_network
+from itertools import count
 import json
 import os
 from pathlib import Path
 import re
-from subprocess import DEVNULL, TimeoutExpired, run
+from subprocess import CalledProcessError, DEVNULL, TimeoutExpired, run
 import sys
 from tempfile import TemporaryDirectory
-from time import sleep
+from time import monotonic, sleep
 
 import requests
 from mininet.cli import CLI
@@ -154,6 +156,60 @@ def comprobar_subred():
             raise RuntimeError(f"La ruta existente {destino} se superpone con la subred de Mininet.")
 
 
+def estado_enlaces():
+    resultado = run(["ip", "-j", "link", "show"],
+                    capture_output=True, text=True, check=True, timeout=3)
+    interfaces = {enlace["ifname"]: set(enlace["flags"]) for enlace in json.loads(resultado.stdout)}
+    activas = {nombre for nombre, flags in interfaces.items() if {"UP", "LOWER_UP"} <= flags}
+    return {f"s{a}-s{b}": {f"s{a}-eth{pa}", f"s{b}-eth{pb}"} <= activas
+            for a, b, pa, pb in LINKS}
+
+
+def contadores_ingesta():
+    filtro = f"table=0,tcp,nw_src=10.77.0.{AZURE_GATEWAY},nw_dst={AZURE_IP},tp_dst=443"
+    resultado = run(["ovs-ofctl", "-O", "OpenFlow13", "--no-names", "dump-flows", "s3", filtro],
+                    capture_output=True, text=True, check=True, timeout=3)
+    contadores = {}
+    for linea in resultado.stdout.splitlines():
+        puerto = re.search(r"\bin_port=([34])\b", linea)
+        paquetes = re.search(r"\bn_packets=(\d+)", linea)
+        if puerto and paquetes:
+            contadores[puerto[1]] = int(paquetes[1])
+    if contadores.keys() != {"4", "3"}:
+        raise RuntimeError("Faltan los flujos de G2 hacia Caddy en s3. Revisa OpenDaylight.")
+    return contadores["4"], contadores["3"]
+
+
+def medir_ruta(antes):
+    limite = monotonic() + 3
+    despues = contadores_ingesta()
+    while despues == antes and monotonic() < limite:
+        sleep(0.25)
+        despues = contadores_ingesta()
+    directa, alterna = (nuevo - anterior for nuevo, anterior in zip(despues, antes))
+    if directa > 0 and alterna == 0:
+        ruta = "s1 → s3"
+    elif alterna > 0 and directa == 0:
+        ruta = "s1 → s2 → s3"
+    else:
+        ruta = "sin confirmar"
+    return f"Ruta {ruta} | paquetes en s3: directa {directa:+d}, alterna {alterna:+d}"
+
+
+def mostrar_flujo(enlaces, eventos):
+    interactivo = sys.stdout.isatty()
+    if interactivo:
+        print("\033[2J\033[H", end="")
+    print("Virú en Azure | Telemetría simulada desde Caray")
+    print(f"G2 (h6) 10.77.0.{AZURE_GATEWAY} → s1 → s3 → Caddy (h9) {AZURE_IP}:443")
+    print("                          ↳ s2 ↗         Spring Boot :8080 → PostgreSQL :5432")
+    print("OpenDaylight → s1, s2 y s3 por OpenFlow 1.3")
+    print(" | ".join(f"{enlace} {'activo' if activo else 'caído'}" for enlace, activo in enlaces.items()))
+    for evento in eventos if interactivo else [eventos[-1]]:
+        print("\n" + "\n".join(evento))
+    print("\nCtrl+C detiene el envío y vuelve a Mininet.", flush=True)
+
+
 class AzureCLI(CLI):
     def do_ingesta_azure(self, line):
         """ingesta_azure normal|crecida: envía CAN-01 desde G2 y verifica PostgreSQL."""
@@ -166,7 +222,61 @@ class AzureCLI(CLI):
         except (RuntimeError, ValueError, OSError, TimeoutExpired) as error:
             print(f"Prueba incompleta: {error}")
 
-    def enviar_lectura(self, escenario):
+    def do_flujo_azure(self, line):
+        """flujo_azure [segundos [cantidad]]: muestra telemetría y conmutación en vivo."""
+        argumentos = line.split()
+        if len(argumentos) > 2 or any(not re.fullmatch(r"[1-9][0-9]*", arg) for arg in argumentos):
+            print("Uso: flujo_azure [segundos positivos [cantidad positiva]]")
+            return
+        segundos = int(argumentos[0]) if argumentos else 5
+        cantidad = int(argumentos[1]) if len(argumentos) == 2 else None
+        rondas = count(1) if cantidad is None else range(1, cantidad + 1)
+        eventos = deque(maxlen=3)
+        enlace_modificado = False
+        try:
+            if not all(estado_enlaces().values()):
+                raise RuntimeError("Levanta los tres enlaces antes de iniciar con link <switch> <switch> up.")
+            for numero in rondas:
+                inicio = monotonic()
+                if numero == 4:
+                    enlace_modificado = True
+                    self.mn.configLinkStatus("s1", "s3", "down")
+                if numero == 8:
+                    self.mn.configLinkStatus("s1", "s3", "up")
+                enlaces = estado_enlaces()
+                if numero == 4 and enlaces["s1-s3"]:
+                    raise RuntimeError("s1-s3 sigue activo después de pedir la caída.")
+                if numero == 8:
+                    if not enlaces["s1-s3"]:
+                        raise RuntimeError("s1-s3 sigue caído después de pedir la restauración.")
+                    enlace_modificado = False
+
+                escenario = "crecida" if enlace_modificado else "normal"
+                estado = "activo" if enlaces["s1-s3"] else "caído"
+                evento = [f"Envío {numero} | {escenario} | s1-s3 {estado}"]
+                antes = contadores_ingesta()
+                try:
+                    self.enviar_lectura(escenario, mostrar=evento.append)
+                except (RuntimeError, ValueError, OSError, TimeoutExpired) as error:
+                    evento.append(f"Envío sin verificar: {error}")
+                evento.append(medir_ruta(antes))
+                eventos.append(evento)
+                mostrar_flujo(enlaces, eventos)
+                if numero != cantidad:
+                    sleep(max(0, segundos - (monotonic() - inicio)))
+        except KeyboardInterrupt:
+            print("\nFlujo detenido.")
+        except (RuntimeError, ValueError, OSError, CalledProcessError, TimeoutExpired) as error:
+            print(f"Prueba incompleta: {error}")
+        finally:
+            if enlace_modificado:
+                self.mn.configLinkStatus("s1", "s3", "up")
+                if estado_enlaces()["s1-s3"]:
+                    print("Enlace s1-s3 restablecido.")
+                else:
+                    print("Revisa s1-s3 con link s1 s3 up.")
+
+    def enviar_lectura(self, escenario, *, mostrar=print):
         # El simulador y el laboratorio viven en el mismo repositorio.
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         try:
@@ -200,14 +310,14 @@ class AzureCLI(CLI):
             raise RuntimeError(f"Caddy/Spring Boot devolvió HTTP {respuesta.stdout}, se esperaba 202.")
 
         caudal = next(variable["valor"] for variable in variables if variable["nombre"] == "caudal")
-        print(f"G2 (h6) | {codigo} | {caudal:g} L/s | HTTP 202 | UTC {marca}")
+        mostrar(f"G2 (h6) | {codigo} | {caudal:g} L/s | HTTP 202 | UTC {marca}")
         prueba = demo.consulta(demo.EVIDENCIA_SQL, marca)
         filas = prueba["lecturas"].get(codigo, 0)
         if filas != len(variables):
             raise RuntimeError(f"PostgreSQL devolvió {filas} de {len(variables)} filas en esa marca.")
-        print(f"PostgreSQL {prueba['base']}:{prueba['puerto']} | {filas} filas para ese mismo reporte.")
+        mostrar(f"PostgreSQL {prueba['base']}:{prueba['puerto']} | {filas} filas para ese mismo reporte.")
         for aviso in prueba["alertas"]:
-            print(f"Aviso #{aviso['id']} | {aviso['tipo']} | {aviso['entregas']} entregas.")
+            mostrar(f"Aviso #{aviso['id']} | {aviso['tipo']} | {aviso['entregas']} entregas.")
 
 
 def run_lab(directory, session, qos, azure):
@@ -272,7 +382,7 @@ def run_lab(directory, session, qos, azure):
         print(f"Certificado del laboratorio: {cert}")
         print(f"Registros de h2, h3 y h4: {directory}")
         if azure:
-            print(f"Entrada a Caddy de Azure: h9 {AZURE_IP}:443. Ejecuta ingesta_azure normal.")
+            print(f"Entrada a Caddy de Azure: h9 {AZURE_IP}:443. Ejecuta flujo_azure 5.")
             AzureCLI(net)
         else:
             CLI(net)
