@@ -89,11 +89,12 @@ def leer_clave():
     return valor
 
 
-def publicar(clave, paquete, *, esperado=202):
-    """Llega a Caddy por HTTPS local y conserva la verificación del certificado."""
+def publicar(clave, paquete, *, esperado=202, destino="127.0.0.1", pid_gateway=None):
+    """Llega a Caddy por HTTPS y conserva la verificación del certificado."""
+    prefijo = ["mnexec", "-a", str(pid_gateway)] if pid_gateway is not None else []
     resultado = subprocess.run(
-        ["curl", "-q", "-sS", "--noproxy", "*", "--max-time", "12",
-         "--resolve", f"{DOMINIO}:{PUERTO_HTTPS}:127.0.0.1",
+        [*prefijo, "curl", "-q", "-sS", "--noproxy", "*", "--max-time", "12",
+         "--resolve", f"{DOMINIO}:{PUERTO_HTTPS}:{destino}",
          "--output", "/dev/null", "--write-out", "%{http_code}",
          "--header", "@-", "--data-binary", json.dumps(paquete),
          f"https://{DOMINIO}:{PUERTO_HTTPS}/api/ingest/transacciones"],
