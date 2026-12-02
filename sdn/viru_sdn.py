@@ -2,7 +2,7 @@
 
 h2 sirve HTTPS con Caddy, h3 responde un JSON de prueba y h4 escucha en TCP 5432.
 Los servicios del laboratorio reproducen puertos de la arquitectura de Virú.
-En la VM de Azure, --azure añade acceso al Caddy desplegado desde G2.
+En la VM de Azure, --azure añade acceso al Caddy desplegado desde los cuatro gateways.
 """
 
 import argparse
@@ -26,6 +26,11 @@ from mininet.net import Mininet
 from mininet.node import OVSSwitch, RemoteController
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import demo_tb2_3min as demo_corta
+import simular_telemetria as telemetria
+
+
 HOST_PORTS = {
     1: (1, 1), 2: (2, 1), 3: (3, 1), 4: (3, 2),
     5: (1, 2), 6: (1, 3), 7: (1, 4), 8: (1, 5),
@@ -34,6 +39,7 @@ LINKS = [(1, 2, 6, 2), (2, 3, 3, 3), (1, 3, 7, 4)]
 INVENTORY = "/opendaylight-inventory:nodes"
 DROP = [{"order": 0, "drop-action": {}}]
 FAILOVER = [{"order": 0, "group-action": {"group-id": 1}}]
+GATEWAY_HOSTS = range(5, 9)
 AZURE_GATEWAY = 6
 AZURE_ENTRY = 9
 AZURE_PORT = 5
@@ -126,9 +132,10 @@ def install_rules(session, address, qos, azure=False):
     if qos:
         to_app = [{"order": 0, "set-queue-action": {"queue-id": 1}}, output(1, 1)]
 
-    ingress_routes = [(gateway, 3, 8080, 1, to_app) for gateway in range(5, 9)]
+    ingress_routes = [(gateway, 3, 8080, 1, to_app) for gateway in GATEWAY_HOSTS]
     if azure:
-        ingress_routes.append((AZURE_GATEWAY, AZURE_ENTRY, 443, AZURE_PORT, [output(AZURE_PORT)]))
+        ingress_routes.extend((gateway, AZURE_ENTRY, 443, AZURE_PORT, [output(AZURE_PORT)])
+                              for gateway in GATEWAY_HOSTS)
     for gateway, destination, port, destination_port, actions in ingress_routes:
         gateway_port = HOST_PORTS[gateway][1]
         tcp(1, gateway_port, gateway, destination, port, FAILOVER)
@@ -165,8 +172,8 @@ def estado_enlaces():
             for a, b, pa, pb in LINKS}
 
 
-def contadores_ingesta():
-    filtro = f"table=0,tcp,nw_src=10.77.0.{AZURE_GATEWAY},nw_dst={AZURE_IP},tp_dst=443"
+def contadores_ingesta(gateway=AZURE_GATEWAY):
+    filtro = f"table=0,tcp,nw_src=10.77.0.{gateway},nw_dst={AZURE_IP},tp_dst=443"
     resultado = run(["ovs-ofctl", "-O", "OpenFlow13", "--no-names", "dump-flows", "s3", filtro],
                     capture_output=True, text=True, check=True, timeout=3)
     contadores = {}
@@ -176,16 +183,16 @@ def contadores_ingesta():
         if puerto and paquetes:
             contadores[puerto[1]] = int(paquetes[1])
     if contadores.keys() != {"4", "3"}:
-        raise RuntimeError("Faltan los flujos de G2 hacia Caddy en s3. Revisa OpenDaylight.")
+        raise RuntimeError(f"Faltan los flujos de G{gateway - 4} hacia Caddy en s3. Revisa OpenDaylight.")
     return contadores["4"], contadores["3"]
 
 
-def medir_ruta(antes):
+def medir_ruta(antes, gateway=AZURE_GATEWAY, *, enlace_directo=None):
     limite = monotonic() + 3
-    despues = contadores_ingesta()
+    despues = contadores_ingesta(gateway)
     while despues == antes and monotonic() < limite:
         sleep(0.25)
-        despues = contadores_ingesta()
+        despues = contadores_ingesta(gateway)
     directa, alterna = (nuevo - anterior for nuevo, anterior in zip(despues, antes))
     if directa > 0 and alterna == 0:
         ruta = "s1 → s3"
@@ -193,7 +200,11 @@ def medir_ruta(antes):
         ruta = "s1 → s2 → s3"
     else:
         ruta = "sin confirmar"
-    return f"Ruta {ruta} | paquetes en s3: directa {directa:+d}, alterna {alterna:+d}"
+    detalle = f"Ruta {ruta} | paquetes en s3: directa {directa:+d}, alterna {alterna:+d}"
+    esperada = "s1 → s3" if enlace_directo else "s1 → s2 → s3"
+    if enlace_directo is not None and ruta != esperada:
+        raise RuntimeError(f"Se esperaba {esperada}. {detalle}.")
+    return detalle
 
 
 def mostrar_flujo(enlaces, eventos):
@@ -211,6 +222,56 @@ def mostrar_flujo(enlaces, eventos):
 
 
 class AzureCLI(CLI):
+    def enviar_desde_gateway(self, host, clave, paquete, *, esperado=202):
+        telemetria.publicar(clave, paquete, esperado=esperado, destino=AZURE_IP,
+                            pid_gateway=self.mn[f"h{host}"].pid)
+
+    def do_demo_azure(self, line):
+        """demo_azure: prueba los 24 nodos, una reentrega y el enlace alterno en Azure."""
+        if line.strip():
+            print("Uso: demo_azure")
+            return
+
+        enlace_directo = True
+
+        def cambiar_enlace(estado):
+            nonlocal enlace_directo
+            if estado == "down":
+                enlace_directo = False
+            self.mn.configLinkStatus("s1", "s3", estado)
+            activo = estado == "up"
+            limite = monotonic() + 3
+            while estado_enlaces()["s1-s3"] != activo:
+                if monotonic() >= limite:
+                    raise RuntimeError(f"s1-s3 no alcanzó el estado {estado}.")
+                sleep(0.1)
+            enlace_directo = activo
+            print(f"s1-s3 {'restablecido' if activo else 'interrumpido'}.", flush=True)
+
+        def enviar(gateway, clave, paquete, *, esperado):
+            host = gateway + 4
+            antes = contadores_ingesta(host)
+            self.enviar_desde_gateway(host, clave, paquete, esperado=esperado)
+            return medir_ruta(antes, host, enlace_directo=enlace_directo)
+
+        try:
+            if not all(estado_enlaces().values()):
+                raise RuntimeError("Levanta los tres enlaces antes de iniciar con link <switch> <switch> up.")
+            eventos = demo_corta.planificar()
+            demo_corta.imprimir_plan(eventos)
+            print("t= 90 s | caída de s1-s3 · t=120 s | regreso a la ruta directa", flush=True)
+            demo_corta.ejecutar(eventos, enviar=enviar, cambiar_enlace=cambiar_enlace)
+        except KeyboardInterrupt:
+            print("\nDemostración detenida.")
+        except (RuntimeError, ValueError, KeyError, OSError, CalledProcessError, TimeoutExpired) as error:
+            print(f"Prueba incompleta: {error}")
+        finally:
+            if not enlace_directo:
+                try:
+                    cambiar_enlace("up")
+                except (RuntimeError, OSError, CalledProcessError, TimeoutExpired) as error:
+                    print(f"No se pudo restablecer s1-s3. Ejecuta link s1 s3 up. Detalle: {error}")
+
     def do_ingesta_azure(self, line):
         """ingesta_azure normal|crecida: envía CAN-01 desde G2 y verifica PostgreSQL."""
         escenario = line.strip()
@@ -277,41 +338,22 @@ class AzureCLI(CLI):
                     print("Revisa s1-s3 con link s1 s3 up.")
 
     def enviar_lectura(self, escenario, *, mostrar=print):
-        # El simulador y el laboratorio viven en el mismo repositorio.
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        try:
-            import simular_telemetria as demo
-        finally:
-            sys.path.pop(0)
-
         codigo = "CAN-01"
-        nodo = demo.consulta(demo.CATALOGO_SQL).get(codigo)
+        nodo = telemetria.consulta(telemetria.CATALOGO_SQL).get(codigo)
         if not nodo or not re.fullmatch(r"[0-9a-fA-F]{16}", nodo.get("dev_eui") or ""):
             raise RuntimeError(f"{codigo} debe estar activo y tener un DevEUI válido.")
         if escenario == "crecida" and nodo["alto"] is None:
             raise RuntimeError(f"{codigo} requiere un umbral alto simulado para la crecida.")
 
-        clave = demo.leer_clave()
+        clave = telemetria.leer_clave()
         marca = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
-        variables = demo.mediciones(codigo, nodo, escenario, codigo)
+        variables = telemetria.mediciones(codigo, nodo, escenario, codigo)
         datos = {"devEui": nodo["dev_eui"], "medidoEn": marca, "simulada": True, "variables": variables}
-        gateway = self.mn[f"h{AZURE_GATEWAY}"]
-        respuesta = run(
-            ["mnexec", "-a", str(gateway.pid), "curl", "-q", "--noproxy", "*",
-             "-sS", "--max-time", "10", "--resolve", f"{demo.DOMINIO}:443:{AZURE_IP}",
-             "--output", "/dev/null", "--write-out", "%{http_code}", "--header", "@-",
-             "--data-binary", json.dumps(datos), f"https://{demo.DOMINIO}/api/ingest/transacciones"],
-            input=f"X-API-Key: {clave}\nContent-Type: application/json\n",
-            capture_output=True, text=True, timeout=15,
-        )
-        if respuesta.returncode:
-            raise RuntimeError(f"HTTPS desde G2: {respuesta.stderr.strip()}")
-        if respuesta.stdout != "202":
-            raise RuntimeError(f"Caddy/Spring Boot devolvió HTTP {respuesta.stdout}, se esperaba 202.")
+        self.enviar_desde_gateway(AZURE_GATEWAY, clave, datos)
 
         caudal = next(variable["valor"] for variable in variables if variable["nombre"] == "caudal")
         mostrar(f"G2 (h6) | {codigo} | {caudal:g} L/s | HTTP 202 | UTC {marca}")
-        prueba = demo.consulta(demo.EVIDENCIA_SQL, marca)
+        prueba = telemetria.consulta(telemetria.EVIDENCIA_SQL, marca)
         filas = prueba["lecturas"].get(codigo, 0)
         if filas != len(variables):
             raise RuntimeError(f"PostgreSQL devolvió {filas} de {len(variables)} filas en esa marca.")
@@ -382,7 +424,7 @@ def run_lab(directory, session, qos, azure):
         print(f"Certificado del laboratorio: {cert}")
         print(f"Registros de h2, h3 y h4: {directory}")
         if azure:
-            print(f"Entrada a Caddy de Azure: h9 {AZURE_IP}:443. Ejecuta flujo_azure 5.")
+            print(f"Entrada a Caddy de Azure: h9 {AZURE_IP}:443. Ejecuta demo_azure.")
             AzureCLI(net)
         else:
             CLI(net)
@@ -399,7 +441,7 @@ def run_lab(directory, session, qos, azure):
 def main():
     parser = argparse.ArgumentParser(description="Laboratorio SDN de Virú")
     parser.add_argument("--qos", action="store_true", help="Clasifica la ingesta en la cola 1")
-    parser.add_argument("--azure", action="store_true", help="Integra G2 con Caddy en esta VM de Azure")
+    parser.add_argument("--azure", action="store_true", help="Integra los cuatro gateways con Caddy en Azure")
     args = parser.parse_args()
     with requests.Session() as session, TemporaryDirectory(prefix="viru-sdn-") as directory:
         session.trust_env = False

@@ -1,6 +1,6 @@
 # Laboratorio SDN de Virú
 
-El laboratorio usa Mininet, tres switches Open vSwitch y OpenDaylight. Los hosts reproducen los puertos de las tres capas. Caddy sirve el acceso HTTPS, APP devuelve y recibe JSON de prueba y DATOS escucha en 5432. Los servicios simulados se ejecutan en la VM del laboratorio. La aplicación Angular, el backend Spring Boot y PostgreSQL se validan aparte con el despliegue de Virú.
+El laboratorio usa Mininet, tres switches Open vSwitch y OpenDaylight. Los hosts reproducen los puertos de las tres capas. Caddy sirve el acceso HTTPS, APP devuelve y recibe JSON de prueba y DATOS escucha en 5432. En la VM de Azure, `--azure` también conecta los cuatro gateways con el despliegue de Virú para comprobar la ingesta de Spring Boot, su persistencia en PostgreSQL y su visualización en Angular.
 
 | Host | Función | IP | Switch |
 | --- | --- | --- | --- |
@@ -9,6 +9,7 @@ El laboratorio usa Mininet, tres switches Open vSwitch y OpenDaylight. Los hosts
 | h3 | Aplicación simulada | 10.77.0.3 | s3 |
 | h4 | Escucha TCP de datos | 10.77.0.4 | s3 |
 | h5–h8 | Gateways Santa Mercedes, Caray, Choloque y San Juan | 10.77.0.5–10.77.0.8 | s1 |
+| h9 | Entrada al Caddy desplegado con `--azure` | 10.77.0.9 | s3 |
 
 Las reglas de OpenFlow 1.3 permiten CLIENTE → WEB (443), WEB → APP (8080), APP → DATOS (5432) y G1–G4 → APP (8080). Bloquean CLIENTE → APP, además de CLIENTE, WEB y G1–G4 → DATOS. Mininet configura las entradas ARP estáticas. Los flujos usan puertos explícitos y el tráfico restante se descarta. El grupo de conmutación usa s1–s3 para la ingesta y s1–s2–s3 como ruta alterna.
 
@@ -87,7 +88,31 @@ sudo systemctl start openvswitch-switch
 sudo python3 sdn/viru_sdn.py --azure
 ```
 
-El modo Azure conecta el puerto 5 de s3 a una interfaz temporal del Ubuntu, `h9-eth0` con IP `10.77.0.9`. Caddy debe escuchar en TCP 443 en las interfaces del host. OpenDaylight instala el acceso de G2 a ese puerto sobre las rutas principal y alterna. La solicitud conserva el nombre TLS del Caddy desplegado en Azure. Dentro del Ubuntu, Caddy reenvía la ingesta al Spring Boot de `127.0.0.1:8080` y Spring Boot escribe en el PostgreSQL de `127.0.0.1:5432`. Angular consulta esas lecturas.
+El modo Azure conecta el puerto 5 de s3 a una interfaz temporal del Ubuntu, `h9-eth0` con IP `10.77.0.9`. Caddy debe escuchar en TCP 443 en las interfaces del host. OpenDaylight instala el acceso de G1–G4 a ese puerto sobre las rutas principal y alterna. La solicitud conserva el nombre TLS del Caddy desplegado en Azure. Dentro del Ubuntu, Caddy reenvía la ingesta al Spring Boot de `127.0.0.1:8080` y Spring Boot escribe en el PostgreSQL de `127.0.0.1:5432`. Angular consulta esas lecturas.
+
+### Demostración de los 24 nodos en tres minutos
+
+En el prompt `mininet>`:
+
+```text
+net
+demo_azure
+```
+
+Abre el panel de Angular en paralelo. Al arrancar, los tres sensores de río, los veinte de canal y la estación meteorológica entregan su primera lectura simulada. Sus intervalos de demostración son 30, 60 y 90 segundos, respectivamente. Cada POST sale desde el namespace del gateway asignado y muestra su código, la marca UTC, el estado HTTP y los contadores del camino por OVS. En Angular puedes comparar la hora y el caudal de Alayo con los de la terminal.
+
+La demostración ejecuta estos casos en la misma sesión.
+
+| Tiempo | Evento | Comprobación |
+| --- | --- | --- |
+| 60 y 75 s | G2 envía un reporte de Alayo y G3 entrega la misma medición | Dos `HTTP 202`, mismo DevEUI, FCnt y marca, cinco filas en PostgreSQL antes y después del segundo POST |
+| 90 s | Cae el enlace directo `s1–s3` | Los envíos de la tanda pasan por `s1–s2–s3` y se aceptan |
+| 105 s | CAN-07 envía un cuerpo sin variables desde G2 | `HTTP 400` sin filas en la marca inválida |
+| 120 s | Vuelve el enlace directo | La telemetría vuelve por `s1–s3` |
+
+Al final se esperan 24 nodos, 80 reportes únicos y 406 filas, sin diferencias por dispositivo y marca de tiempo. La simulación genera 82 solicitudes en total. Los sobres del servidor LoRaWAN se construyen en Python y el tráfico HTTPS atraviesa el SDN. Si interrumpes el ensayo durante la conmutación, el comando intenta restablecer el enlace. Usa `python3 demo_tb2_3min.py --solo-plan` fuera de Mininet para ver el calendario sin enviar tráfico.
+
+### Prueba manual de CAN-01
 
 En el prompt `mininet>`, ejecuta una línea a la vez.
 
