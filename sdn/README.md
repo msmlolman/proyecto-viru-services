@@ -112,6 +112,24 @@ La demostración ejecuta estos casos en la misma sesión.
 
 Al final se esperan 24 nodos, 80 reportes únicos y 406 filas, sin diferencias por dispositivo y marca de tiempo. La simulación genera 82 solicitudes en total. Los sobres del servidor LoRaWAN se construyen en Python y el tráfico HTTPS atraviesa el SDN. Si interrumpes el ensayo durante la conmutación, el comando intenta restablecer el enlace. Usa `python3 demo_tb2_3min.py --solo-plan` fuera de Mininet para ver el calendario sin enviar tráfico.
 
+### Mostrar señal y caudal en el panel
+
+En Ubuntu, desde la raíz del repositorio, prepara las reglas de simulación para CAN-01 y CAN-02. El SQL completa el umbral bajo de CAN-02 cuando falta y registra los umbrales de prueba para los canales sin regla simulada.
+
+```bash
+sudo -u postgres psql -X -d riego_viru_pc4 < sdn/umbrales_demo.sql
+```
+
+Arranca Mininet con `--azure`. En el panel de administrador deja el mapa y la lista de dispositivos a la vista. En `mininet>` ejecuta:
+
+```text
+demo_azure estados
+```
+
+La demo espera a que el monitor de Spring marque `PERDIDA` en HID-01 si su plazo todavía está vigente. Los tres minutos empiezan cuando PostgreSQL confirma esa pérdida. En el segundo 60, CAN-01 envía un valor por encima de su umbral alto y CAN-02 uno por debajo del bajo. Con umbrales de 120 y 35 L/s, las muestras son **135 L/s** y **20 L/s**. Las dos siguen vigentes al segundo 75, cuando puedes refrescar el panel y capturar ambos caudales junto a **Sin señal** en HID-01. El mapa identifica la última lectura de ese sensor como vencida.
+
+Al segundo 120 los dos canales vuelven al rango normal. Al 150 HID-01 vuelve a reportar. La prueba comprueba el estado de la transmisión en PostgreSQL, una alerta por cada canal, el mismo recuento después de la reentrega y el total esperado de **24 nodos, 75 reportes distintos y 381 filas**. Este modo conserva el ensayo del enlace alterno.
+
 ### Prueba manual de CAN-01
 
 En el prompt `mininet>`, ejecuta una línea a la vez.

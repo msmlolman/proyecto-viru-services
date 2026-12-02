@@ -227,10 +227,12 @@ class AzureCLI(CLI):
                             pid_gateway=self.mn[f"h{host}"].pid)
 
     def do_demo_azure(self, line):
-        """demo_azure: prueba los 24 nodos, una reentrega y el enlace alterno en Azure."""
-        if line.strip():
-            print("Uso: demo_azure")
+        """demo_azure [estados]: prueba la ingesta y, opcionalmente, los estados del panel."""
+        modo = line.strip()
+        if modo not in ("", "estados"):
+            print("Uso: demo_azure [estados]")
             return
+        estados = modo == "estados"
 
         enlace_directo = True
 
@@ -257,10 +259,10 @@ class AzureCLI(CLI):
         try:
             if not all(estado_enlaces().values()):
                 raise RuntimeError("Levanta los tres enlaces antes de iniciar con link <switch> <switch> up.")
-            eventos = demo_corta.planificar()
-            demo_corta.imprimir_plan(eventos)
+            eventos = demo_corta.planificar(estados=estados)
+            demo_corta.imprimir_plan(eventos, estados=estados)
             print("t= 90 s | caída de s1-s3 · t=120 s | regreso a la ruta directa", flush=True)
-            demo_corta.ejecutar(eventos, enviar=enviar, cambiar_enlace=cambiar_enlace)
+            demo_corta.ejecutar(eventos, enviar=enviar, cambiar_enlace=cambiar_enlace, estados=estados)
         except KeyboardInterrupt:
             print("\nDemostración detenida.")
         except (RuntimeError, ValueError, KeyError, OSError, CalledProcessError, TimeoutExpired) as error:
